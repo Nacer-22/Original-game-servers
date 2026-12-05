@@ -1,0 +1,1 @@
+Trigger for isolated static archive extraction; no source code is executed.
