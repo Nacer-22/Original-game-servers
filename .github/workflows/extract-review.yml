@@ -1,0 +1,52 @@
+name: Safely extract original game-server archive
+on:
+  push:
+    branches:
+      - assistant/extract-review
+permissions:
+  contents: read
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out isolated review branch
+        uses: actions/checkout@v4
+      - name: Safely extract archive without executing its contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARCHIVE="$(find . -maxdepth 2 -type f -iname '*.zip' -print -quit)"
+          test -n "$ARCHIVE"
+          python3 - "$ARCHIVE" <<'PY'
+          import sys, zipfile
+          from pathlib import PurePosixPath
+          archive = sys.argv[1]
+          out = "review-extracted"
+          total = 0
+          with zipfile.ZipFile(archive) as z:
+              items = z.infolist()
+              if len(items) > 5000:
+                  raise SystemExit("Archive contains too many entries")
+              for item in items:
+                  name = item.filename.replace("\\", "/")
+                  p = PurePosixPath(name)
+                  mode = (item.external_attr >> 16) & 0o170000
+                  if p.is_absolute() or ".." in p.parts or (p.parts and ":" in p.parts[0]):
+                      raise SystemExit("Unsafe archive path rejected")
+                  if mode == 0o120000:
+                      raise SystemExit("Symbolic link entry rejected")
+                  if item.is_dir():
+                      continue
+                  total += item.file_size
+                  if item.file_size > 40 * 1024 * 1024 or total > 250 * 1024 * 1024:
+                      raise SystemExit("Archive exceeds extraction safety limits")
+              z.extractall(out)
+          print("Archive extracted for static inspection only.")
+          PY
+      - name: Publish extracted files as a temporary inspection artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: original-game-servers-source-review
+          path: review-extracted/
+          if-no-files-found: error
+          retention-days: 3
