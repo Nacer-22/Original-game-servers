@@ -1,0 +1,69 @@
+name: Unpack source for review
+
+on:
+  push:
+    branches:
+      - hax-vps-integration-review
+
+permissions:
+  contents: read
+
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Safely extract ZIP (do not execute source)
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib, stat, zipfile
+
+          archives = sorted(pathlib.Path(".").glob("*.zip"))
+          if len(archives) != 1:
+              raise SystemExit(f"Expected one ZIP in repository root, found {len(archives)}")
+
+          archive = archives[0]
+          destination = pathlib.Path("unpacked").resolve()
+          destination.mkdir(parents=True, exist_ok=True)
+          total = 0
+          count = 0
+
+          with zipfile.ZipFile(archive) as z:
+              for info in z.infolist():
+                  name = info.filename.replace("\\\\", "/")
+                  if name.startswith("/") or any(p == ".." for p in pathlib.PurePosixPath(name).parts):
+                      raise SystemExit(f"Unsafe archive path: {info.filename!r}")
+                  mode = info.external_attr >> 16
+                  if stat.S_ISLNK(mode):
+                      raise SystemExit(f"Symlink entry is not allowed: {info.filename!r}")
+                  target = (destination / name).resolve()
+                  if target != destination and destination not in target.parents:
+                      raise SystemExit(f"Path escapes extraction folder: {info.filename!r}")
+                  total += info.file_size
+                  count += 1
+                  if count > 5000 or total > 250_000_000:
+                      raise SystemExit("Archive exceeds safe extraction limits")
+                  if info.is_dir():
+                      target.mkdir(parents=True, exist_ok=True)
+                      continue
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  with z.open(info) as src, target.open("xb") as dst:
+                      while True:
+                          chunk = src.read(1024 * 1024)
+                          if not chunk:
+                              break
+                          dst.write(chunk)
+          print(f"Extracted {count} entries from {archive.name}")
+
+          PY
+
+      - name: Upload extracted files
+        uses: actions/upload-artifact@v4
+        with:
+          name: original-game-servers-unpacked
+          path: unpacked/
+          if-no-files-found: error
+          retention-days: 3
